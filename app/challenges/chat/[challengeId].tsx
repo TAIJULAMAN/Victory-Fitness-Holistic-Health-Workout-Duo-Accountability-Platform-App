@@ -22,6 +22,8 @@ import { apiRequest, fetchCurrentUser, getValidAuthTokens } from '../../../lib/a
 import { ErrorPopupModal } from '../../../components/ErrorPopupModal';
 import { formatAppError } from '../../../lib/error';
 import { useLanguage } from '../../../lib/i18n';
+import { getCachedResourceSnapshot } from '../../../lib/resourceCache';
+import { fetchChallengeChatData, getChallengeChatCacheKey } from '../../../lib/screenData';
 
 type ChallengeReaction = {
   emoji: string;
@@ -133,7 +135,19 @@ declare const process: {
   env?: Record<string, string | undefined>;
 };
 
-const RAW_API_URL = process.env?.EXPO_PUBLIC_API_URL ?? 'http://10.0.2.2:8000';
+function getDefaultApiUrl(): string {
+  if (Platform.OS === 'android') {
+    return 'http://10.0.2.2:8000';
+  }
+
+  if (Platform.OS === 'web') {
+    return '';
+  }
+
+  return 'http://localhost:8000';
+}
+
+const RAW_API_URL = String(process.env?.EXPO_PUBLIC_API_URL ?? '').trim() || getDefaultApiUrl();
 
 function resolveApiUrl(url: string): string {
   if (Platform.OS !== 'android') {
@@ -148,6 +162,10 @@ function resolveApiUrl(url: string): string {
 }
 
 function buildChallengeChatSocketUrl(challengeId: string, token: string) {
+  if (!RAW_API_URL) {
+    throw new Error('EXPO_PUBLIC_API_URL is not configured for this web build.');
+  }
+
   const apiUrl = resolveApiUrl(RAW_API_URL).replace(/^http/, 'ws').replace(/\/$/, '');
   return `${apiUrl}/ws/challenges/${encodeURIComponent(challengeId)}/chat?token=${encodeURIComponent(token)}`;
 }
@@ -294,9 +312,10 @@ export default function ChallengeChatScreen() {
   const params = useLocalSearchParams<{ challengeId?: string }>();
   const challengeId = Array.isArray(params.challengeId) ? params.challengeId[0] : params.challengeId;
   const socketRef = useRef<WebSocket | null>(null);
+  const cachedThread = challengeId ? getCachedResourceSnapshot<ChallengeChatThread>(getChallengeChatCacheKey(challengeId)) : null;
 
-  const [thread, setThread] = useState<ChallengeChatThread | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [thread, setThread] = useState<ChallengeChatThread | null>(cachedThread ?? null);
+  const [loading, setLoading] = useState(!cachedThread);
   const [refreshing, setRefreshing] = useState(false);
   const [sending, setSending] = useState(false);
   const [inputText, setInputText] = useState('');
@@ -348,14 +367,14 @@ export default function ChallengeChatScreen() {
       return;
     }
 
-    if (showLoader) {
+    if (showLoader && !cachedThread) {
       setLoading(true);
     } else {
       setRefreshing(true);
     }
 
     try {
-      const response = await apiRequest<ChallengeChatThread>(`/challenges/${encodeURIComponent(challengeId)}/chat`);
+      const response = await fetchChallengeChatData<ChallengeChatThread>(challengeId);
       setThread(response);
     } catch (error) {
       setErrorDialog(formatAppError(error, t('Failed to load challenge chat.')));
@@ -363,7 +382,7 @@ export default function ChallengeChatScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [challengeId]);
+  }, [cachedThread, challengeId, t]);
 
   useEffect(() => {
     void loadThread(true);
