@@ -23,6 +23,13 @@ import AccessRestrictionModal from '../../components/AccessRestrictionModal';
 import { apiRequest, fetchCurrentUser, getAuthUser, resolveRemoteAssetUrl } from '../../lib/api';
 import { canAccessFeature, normalizeSubscriptionTier } from '../../lib/access';
 import { useLanguage } from '../../lib/i18n';
+import { getCachedResourceSnapshot } from '../../lib/resourceCache';
+import {
+  CHALLENGE_OVERVIEW_CACHE_KEY,
+  COMMUNITY_POSTS_CACHE_KEY,
+  fetchChallengeOverviewData,
+  fetchCommunityPostsData,
+} from '../../lib/screenData';
 import { useModuleAccessGuard } from '../../lib/useModuleAccessGuard';
 import { replaceRoute } from '../../lib/navigation';
 
@@ -261,22 +268,33 @@ export default function ChallengesScreen() {
       })),
     [t]
   );
+  const cachedChallengeOverview = getCachedResourceSnapshot<ChallengeOverview>(CHALLENGE_OVERVIEW_CACHE_KEY);
+  const cachedCommunityPosts = getCachedResourceSnapshot<{ posts: CommunityPost[] }>(COMMUNITY_POSTS_CACHE_KEY);
+  const hasCachedChallengeOverview = Boolean(
+    cachedChallengeOverview &&
+      ((Array.isArray(cachedChallengeOverview.active_challenges) && cachedChallengeOverview.active_challenges.length > 0) ||
+        (Array.isArray(cachedChallengeOverview.ready_to_start) && cachedChallengeOverview.ready_to_start.length > 0) ||
+        (Array.isArray(cachedChallengeOverview.completed_challenges) && cachedChallengeOverview.completed_challenges.length > 0)),
+  );
+  const hasCachedCommunityPosts = Boolean(cachedCommunityPosts && Array.isArray(cachedCommunityPosts.posts) && cachedCommunityPosts.posts.length > 0);
   const [activeTab, setActiveTab] = useState('CHALLENGES');
   const [canAccessChallenges, setCanAccessChallenges] = useState(true);
   const [canAccessCommunity, setCanAccessCommunity] = useState(true);
-  const [challengeOverview, setChallengeOverview] = useState<ChallengeOverview>({
-    active_chats: [],
-    active_challenges: [],
-    completed_challenges: [],
-    ready_to_start: [],
-  });
-  const [challengeLoading, setChallengeLoading] = useState(false);
+  const [challengeOverview, setChallengeOverview] = useState<ChallengeOverview>(
+    cachedChallengeOverview ?? {
+      active_chats: [],
+      active_challenges: [],
+      completed_challenges: [],
+      ready_to_start: [],
+    }
+  );
+  const [challengeLoading, setChallengeLoading] = useState(!cachedChallengeOverview);
   const [challengeError, setChallengeError] = useState('');
   const [challengeStarting, setChallengeStarting] = useState<Record<string, boolean>>({});
   const [challengeDayCompleting, setChallengeDayCompleting] = useState<Record<string, boolean>>({});
-  const [communityPosts, setCommunityPosts] = useState<CommunityPost[]>([]);
+  const [communityPosts, setCommunityPosts] = useState<CommunityPost[]>(cachedCommunityPosts?.posts ?? []);
   const [communityDraft, setCommunityDraft] = useState('');
-  const [communityLoading, setCommunityLoading] = useState(false);
+  const [communityLoading, setCommunityLoading] = useState(!cachedCommunityPosts);
   const [communityPosting, setCommunityPosting] = useState(false);
   const [communityError, setCommunityError] = useState('');
   const [screenRefreshing, setScreenRefreshing] = useState(false);
@@ -293,7 +311,7 @@ export default function ChallengesScreen() {
   });
   const [subscriptionTier, setSubscriptionTier] = useState('NONE');
   const [isCommunityAdmin, setIsCommunityAdmin] = useState(false);
-  const [selectedCommunityFilter, setSelectedCommunityFilter] = useState<(typeof COMMUNITY_AUDIENCE_FILTERS)[number]>('ALL');
+  const [selectedCommunityFilters, setSelectedCommunityFilters] = useState<(typeof COMMUNITY_AUDIENCE_FILTERS)[number][]>(['ALL']);
   const [communityFilterPickerOpen, setCommunityFilterPickerOpen] = useState(false);
 
   const [restrictedSection, setRestrictedSection] = useState('');
@@ -359,11 +377,11 @@ export default function ChallengesScreen() {
     return hierarchy[subscriptionTier] ?? [];
   }, [canAccessCommunity, isCommunityAdmin, subscriptionTier]);
   const filteredCommunityPosts = useMemo(() => {
-    if (selectedCommunityFilter === 'ALL') {
+    if (!selectedCommunityFilters.length || selectedCommunityFilters.includes('ALL')) {
       return communityPosts;
     }
-    return communityPosts.filter((post) => String(post.audience || '').toUpperCase() === selectedCommunityFilter);
-  }, [communityPosts, selectedCommunityFilter]);
+    return communityPosts.filter((post) => selectedCommunityFilters.includes(String(post.audience || '').toUpperCase() as (typeof COMMUNITY_AUDIENCE_FILTERS)[number]));
+  }, [communityPosts, selectedCommunityFilters]);
   useEffect(() => {
     let isMounted = true;
 
@@ -421,12 +439,12 @@ export default function ChallengesScreen() {
       });
       return;
     }
-    if (showLoading) {
+    if (showLoading && !cachedChallengeOverview) {
       setChallengeLoading(true);
     }
     setChallengeError('');
     try {
-      const response = await apiRequest<ChallengeOverview>('/challenges/overview');
+      const response = await fetchChallengeOverviewData() as ChallengeOverview;
       setChallengeOverview({
         active_chats: Array.isArray(response.active_chats) ? response.active_chats : [],
         active_challenges: Array.isArray(response.active_challenges) ? response.active_challenges : [],
@@ -434,13 +452,27 @@ export default function ChallengesScreen() {
         ready_to_start: Array.isArray(response.ready_to_start) ? response.ready_to_start : [],
       });
     } catch (error) {
-      setChallengeError(error instanceof Error ? error.message : t('Failed to load challenges.'));
+      const hasVisibleChallenges =
+        challengeOverview.active_challenges.length > 0 ||
+        challengeOverview.ready_to_start.length > 0 ||
+        challengeOverview.completed_challenges.length > 0;
+      if (hasVisibleChallenges || hasCachedChallengeOverview) {
+        setChallengeError('');
+        return;
+      }
+      const message = error instanceof Error ? error.message : '';
+      const normalizedMessage = message.toLowerCase();
+      setChallengeError(
+        normalizedMessage.includes('timed out') || normalizedMessage.includes('timeout')
+          ? t('Unable to load challenges right now.')
+          : message || t('Failed to load challenges.'),
+      );
     } finally {
       if (showLoading) {
         setChallengeLoading(false);
       }
     }
-  }, [canAccessChallenges]);
+  }, [canAccessChallenges, challengeOverview.active_challenges.length, challengeOverview.completed_challenges.length, challengeOverview.ready_to_start.length, hasCachedChallengeOverview, t]);
 
   const loadCommunityPosts = useCallback(async (showLoading = true) => {
     if (!canAccessCommunity) {
@@ -449,21 +481,31 @@ export default function ChallengesScreen() {
       setCommunityPosts([]);
       return;
     }
-    if (showLoading) {
+    if (showLoading && !cachedCommunityPosts) {
       setCommunityLoading(true);
     }
     setCommunityError('');
     try {
-      const response = await apiRequest<{ posts: CommunityPost[] }>('/community/posts');
+      const response = await fetchCommunityPostsData() as { posts: CommunityPost[] };
       setCommunityPosts(Array.isArray(response.posts) ? response.posts : []);
     } catch (error) {
-      setCommunityError(error instanceof Error ? error.message : t('Failed to load community posts.'));
+      if (communityPosts.length > 0 || hasCachedCommunityPosts) {
+        setCommunityError('');
+        return;
+      }
+      const message = error instanceof Error ? error.message : '';
+      const normalizedMessage = message.toLowerCase();
+      setCommunityError(
+        normalizedMessage.includes('timed out') || normalizedMessage.includes('timeout')
+          ? t('Unable to load community posts right now.')
+          : message || t('Failed to load community posts.'),
+      );
     } finally {
       if (showLoading) {
         setCommunityLoading(false);
       }
     }
-  }, [canAccessCommunity]);
+  }, [canAccessCommunity, communityPosts.length, hasCachedCommunityPosts, t]);
 
   useEffect(() => {
     if (activeTab !== 'CHALLENGES') {
@@ -498,10 +540,21 @@ export default function ChallengesScreen() {
   }, [activeTab, canAccessCommunity, params.tab]);
 
   useEffect(() => {
-    if (!allowedCommunityAudiences.includes(selectedCommunityFilter)) {
-      setSelectedCommunityFilter((allowedCommunityAudiences[0] as (typeof COMMUNITY_AUDIENCE_FILTERS)[number]) ?? 'ALL');
-    }
-  }, [allowedCommunityAudiences, selectedCommunityFilter]);
+    setSelectedCommunityFilters((current) => {
+      const next = current.filter((filterKey) => allowedCommunityAudiences.includes(filterKey));
+      if (next.includes('ALL') && allowedCommunityAudiences.includes('ALL')) {
+        return ['ALL'];
+      }
+      if (next.length > 0) {
+        return next;
+      }
+      return allowedCommunityAudiences.includes('ALL')
+        ? ['ALL']
+        : allowedCommunityAudiences.length > 0
+          ? [allowedCommunityAudiences[0] as (typeof COMMUNITY_AUDIENCE_FILTERS)[number]]
+          : [];
+    });
+  }, [allowedCommunityAudiences]);
 
   useEffect(() => {
     const source = Array.isArray(params.prefillSource) ? params.prefillSource[0] : params.prefillSource;
@@ -994,11 +1047,6 @@ export default function ChallengesScreen() {
         {/* ── CHALLENGES TAB ── */}
         {activeTab === 'CHALLENGES' && (
           <View style={styles.section}>
-            {challengeError ? (
-              <View style={styles.challengeStatusCard}>
-                <Text style={styles.challengeStatusText}>{challengeError}</Text>
-              </View>
-            ) : null}
             {challengeLoading ? renderChallengeSkeleton() : null}
 
             {/* ─ Active Challenge Chats ─ */}
@@ -1322,6 +1370,13 @@ export default function ChallengesScreen() {
                 onPress={() => setCommunityFilterPickerOpen(true)}
               >
                 <Ionicons name="filter" size={14} color="rgba(255,255,255,0.78)" />
+                {selectedCommunityFilters.length > 0 ? (
+                  <View style={styles.communityFilterCountBadge}>
+                    <Text style={styles.communityFilterCountText}>
+                      {selectedCommunityFilters.includes('ALL') ? 'All' : selectedCommunityFilters.length}
+                    </Text>
+                  </View>
+                ) : null}
               </TouchableOpacity>
             </View>
 
@@ -1339,19 +1394,33 @@ export default function ChallengesScreen() {
                 <View style={styles.communityFilterModalCard}>
                   {COMMUNITY_AUDIENCE_FILTERS.map((filterKey) => {
                     const isAllowed = allowedCommunityAudiences.includes(filterKey);
-                    const isActive = selectedCommunityFilter === filterKey;
+                    const isActive = selectedCommunityFilters.includes(filterKey);
                     return (
                       <TouchableOpacity
                         key={filterKey}
                         style={styles.communityFilterOption}
                         activeOpacity={0.88}
                         onPress={() => {
-                          setCommunityFilterPickerOpen(false);
                           if (!isAllowed) {
                             setRestrictedSection(`Community ${filterKey}`);
                             return;
                           }
-                          setSelectedCommunityFilter(filterKey);
+                          setSelectedCommunityFilters((current) => {
+                            if (filterKey === 'ALL') {
+                              return ['ALL'];
+                            }
+                            const withoutAll = current.filter((item) => item !== 'ALL');
+                            if (withoutAll.includes(filterKey)) {
+                              const next = withoutAll.filter((item) => item !== filterKey);
+                              if (next.length > 0) {
+                                return next;
+                              }
+                              return allowedCommunityAudiences.includes('ALL')
+                                ? ['ALL']
+                                : [filterKey];
+                            }
+                            return [...withoutAll, filterKey];
+                          });
                         }}
                       >
                         <Text
@@ -1371,6 +1440,13 @@ export default function ChallengesScreen() {
                       </TouchableOpacity>
                     );
                   })}
+                  <TouchableOpacity
+                    style={styles.communityFilterDoneButton}
+                    activeOpacity={0.88}
+                    onPress={() => setCommunityFilterPickerOpen(false)}
+                  >
+                    <Text style={styles.communityFilterDoneText}>{t('Done')}</Text>
+                  </TouchableOpacity>
                 </View>
               </TouchableOpacity>
             </Modal>
@@ -1928,9 +2004,9 @@ const styles = StyleSheet.create({
   challengeLibraryCard: {
     backgroundColor: '#343B4D',
     borderRadius: 18,
-    paddingHorizontal: 5,
-    paddingTop: 4,
-    paddingBottom: 4,
+    paddingHorizontal: 14,
+    paddingTop: 8,
+    paddingBottom: 8,
     marginBottom: 6,
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.05)',
@@ -2516,6 +2592,24 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.06)',
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.08)',
+    position: 'relative',
+  },
+  communityFilterCountBadge: {
+    position: 'absolute',
+    top: -8,
+    right: -12,
+    minWidth: 20,
+    height: 20,
+    borderRadius: 10,
+    paddingHorizontal: 5,
+    backgroundColor: Colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  communityFilterCountText: {
+    color: '#07111F',
+    fontSize: 9,
+    fontFamily: 'Inter_800ExtraBold',
   },
   communityFilterModalBackdrop: {
     flex: 1,
@@ -2554,6 +2648,22 @@ const styles = StyleSheet.create({
   },
   communityFilterOptionTextLocked: {
     color: '#F5D0FE',
+  },
+  communityFilterDoneButton: {
+    marginTop: 6,
+    marginBottom: 4,
+    alignSelf: 'flex-end',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: 'rgba(6,182,212,0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(6,182,212,0.28)',
+  },
+  communityFilterDoneText: {
+    color: Colors.primary,
+    fontSize: 12,
+    fontFamily: 'Inter_700Bold',
   },
   searchInput: {
     color: '#fff',
