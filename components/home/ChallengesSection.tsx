@@ -5,6 +5,8 @@ import { useRouter } from 'expo-router';
 import { useFocusEffect } from '@react-navigation/native';
 import { Colors } from '../../constants/Colors';
 import { apiRequest } from '../../lib/api';
+import { fetchChallengeOverviewData, CHALLENGE_OVERVIEW_CACHE_KEY } from '../../lib/screenData';
+import { getCachedResourceSnapshot } from '../../lib/resourceCache';
 import { useLanguage } from '../../lib/i18n';
 
 const { width } = Dimensions.get('window');
@@ -14,6 +16,7 @@ type ActiveChallenge = {
   challenge_id: string;
   title: string;
   description: string;
+  why_it_matters: string;
   type: string;
   duration_days: number;
   plan_text: string;
@@ -30,6 +33,7 @@ type ReadyChallenge = {
   id: string;
   title: string;
   description: string;
+  why_it_matters: string;
   duration_days: number;
   type: string;
   points: number;
@@ -50,8 +54,9 @@ type HomeChallengeCard = {
   id: string;
   challengeId: string;
   title: string;
-  category: string;
-  description: string;
+  goalType: string;
+  whatToDo: string;
+  whyItMatters: string;
   points: number;
   participants: number;
   thumbnail: string;
@@ -65,8 +70,9 @@ type HomeChallengeCard = {
 
 function ChallengeCard({
   title,
-  category,
-  description,
+  goalType,
+  whatToDo,
+  whyItMatters,
   points,
   participants,
   thumbnail,
@@ -78,20 +84,34 @@ function ChallengeCard({
   onSecondaryPress,
 }: HomeChallengeCard) {
   const { t } = useLanguage();
+  const [expanded, setExpanded] = React.useState(false);
   return (
     <View style={styles.challengeLibraryCard}>
       {thumbnail ? <Image source={{ uri: thumbnail }} style={styles.challengeLibraryImage} resizeMode="contain" /> : null}
       <View style={styles.challengeLibraryCardHeader}>
         <View style={styles.challengeLibraryTitleWrap}>
           <Text style={styles.challengeLibraryTitle}>{title}</Text>
-          <Text style={styles.challengeLibraryCategory}>{category}</Text>
         </View>
         <View style={styles.challengeLibraryPointsBadge}>
           <Text style={styles.challengeLibraryPointsText}>+{points} {t('Points')}</Text>
         </View>
       </View>
 
-      <Text style={styles.challengeLibraryDescription} numberOfLines={3}>{description}</Text>
+      <Text style={styles.challengeLibraryFieldLabel}>Goal Type</Text>
+      <Text style={styles.challengeLibraryCategory}>{goalType}</Text>
+
+      <Text style={styles.challengeLibraryFieldLabel}>What To Do</Text>
+      <Text style={styles.challengeLibraryDescription} numberOfLines={expanded ? undefined : 3}>{whatToDo}</Text>
+
+      {whyItMatters ? (
+        <>
+          <TouchableOpacity style={styles.challengeExpandBtn} activeOpacity={0.84} onPress={() => setExpanded((current) => !current)}>
+            <Text style={styles.challengeExpandBtnText}>{expanded ? 'Hide Why It Matters' : 'Why It Matters'}</Text>
+            <Ionicons name={expanded ? 'chevron-up' : 'chevron-down'} size={16} color="#BFDBFE" />
+          </TouchableOpacity>
+          {expanded ? <Text style={styles.challengeWhyText}>{whyItMatters}</Text> : null}
+        </>
+      ) : null}
 
       {state === 'ACTIVE' ? (
         <View style={styles.challengeLibraryProgressRow}>
@@ -184,28 +204,37 @@ function ChallengeSkeletonCard() {
 export default function ChallengesSection({ refreshToken = 0 }: { refreshToken?: number }) {
   const router = useRouter();
   const { t } = useLanguage();
+  const cachedOverview = getCachedResourceSnapshot<ChallengeOverview>(CHALLENGE_OVERVIEW_CACHE_KEY);
+  const hasCachedCards = Boolean(
+    cachedOverview &&
+      ((Array.isArray(cachedOverview.active_challenges) && cachedOverview.active_challenges.length > 0) ||
+        (Array.isArray(cachedOverview.ready_to_start) && cachedOverview.ready_to_start.length > 0)),
+  );
   const [cards, setCards] = React.useState<HomeChallengeCard[]>([]);
-  const [loading, setLoading] = React.useState(true);
+  const [loading, setLoading] = React.useState(!cachedOverview);
+  const [loadError, setLoadError] = React.useState('');
   const [joiningId, setJoiningId] = React.useState('');
   const hasMountedRef = React.useRef(false);
 
   const loadChallenges = React.useCallback(async (showLoader = true) => {
 
-    if (showLoader) {
+    if (showLoader && !cachedOverview) {
       setLoading(true);
     }
 
     try {
-      const response = await apiRequest<ChallengeOverview>('/challenges/overview');
+      setLoadError('');
+      const response = await fetchChallengeOverviewData() as ChallengeOverview;
       const activeChallenges = Array.isArray(response.active_challenges) ? response.active_challenges : [];
       const readyChallenges = Array.isArray(response.ready_to_start) ? response.ready_to_start : [];
 
-      const activeCards: HomeChallengeCard[] = activeChallenges.slice(0, 4).map((challenge) => ({
+      const activeCards: HomeChallengeCard[] = activeChallenges.map((challenge) => ({
         id: challenge.id,
         challengeId: challenge.challenge_id,
         title: challenge.title,
-        category: challenge.type,
-        description: challenge.description || challenge.plan_text || `${challenge.days_left} days left in this challenge.`,
+        goalType: challenge.type,
+        whatToDo: challenge.description || challenge.plan_text || `${challenge.days_left} days left in this challenge.`,
+        whyItMatters: challenge.why_it_matters || '',
         points: challenge.points,
         participants: challenge.participants,
         thumbnail: challenge.thumbnail,
@@ -217,12 +246,13 @@ export default function ChallengesSection({ refreshToken = 0 }: { refreshToken?:
         onSecondaryPress: () => router.push(`/challenges/chat/${challenge.challenge_id}` as any),
       }));
 
-      const readyCards: HomeChallengeCard[] = readyChallenges.slice(0, 4).map((challenge) => ({
+      const readyCards: HomeChallengeCard[] = readyChallenges.map((challenge) => ({
         id: challenge.id,
         challengeId: challenge.id,
         title: challenge.title,
-        category: challenge.type,
-        description: challenge.description || `${challenge.duration_days} day challenge ready to start.`,
+        goalType: challenge.type,
+        whatToDo: challenge.description || `${challenge.duration_days} day challenge ready to start.`,
+        whyItMatters: challenge.why_it_matters || '',
         points: challenge.points,
         participants: challenge.participants,
         thumbnail: challenge.thumbnail,
@@ -258,15 +288,96 @@ export default function ChallengesSection({ refreshToken = 0 }: { refreshToken?:
           } as any),
       }));
 
-      setCards(activeCards.length > 0 ? activeCards : readyCards);
-    } catch {
-      setCards([]);
+      setCards([...activeCards, ...readyCards]);
+    } catch (error) {
+      if (cards.length > 0 || hasCachedCards) {
+        setLoadError('');
+        return;
+      }
+      const message = error instanceof Error ? error.message : '';
+      const normalizedMessage = message.toLowerCase();
+      setLoadError(
+        normalizedMessage.includes('timed out') || normalizedMessage.includes('timeout')
+          ? t('Challenge request timed out. Please try again.')
+          : t('Unable to load challenges right now.'),
+      );
     } finally {
       if (showLoader) {
         setLoading(false);
       }
     }
-  }, [joiningId, router]);
+  }, [cards.length, hasCachedCards, cachedOverview, joiningId, router, t]);
+
+  React.useEffect(() => {
+    if (!cachedOverview) {
+      return;
+    }
+
+    const activeChallenges = Array.isArray(cachedOverview.active_challenges) ? cachedOverview.active_challenges : [];
+    const readyChallenges = Array.isArray(cachedOverview.ready_to_start) ? cachedOverview.ready_to_start : [];
+
+    const activeCards: HomeChallengeCard[] = activeChallenges.map((challenge) => ({
+      id: challenge.id,
+      challengeId: challenge.challenge_id,
+        title: challenge.title,
+        goalType: challenge.type,
+        whatToDo: challenge.description || challenge.plan_text || `${challenge.days_left} days left in this challenge.`,
+        whyItMatters: challenge.why_it_matters || '',
+        points: challenge.points,
+      participants: challenge.participants,
+      thumbnail: challenge.thumbnail,
+      state: 'ACTIVE',
+      progress: challenge.progress,
+      daysLeftLabel: `${challenge.days_left} days left`,
+      isJoining: false,
+      onPrimaryPress: () => router.push(`/challenges/progress/${challenge.challenge_id}` as any),
+      onSecondaryPress: () => router.push(`/challenges/chat/${challenge.challenge_id}` as any),
+    }));
+
+    const readyCards: HomeChallengeCard[] = readyChallenges.map((challenge) => ({
+      id: challenge.id,
+      challengeId: challenge.id,
+      title: challenge.title,
+      goalType: challenge.type,
+      whatToDo: challenge.description || `${challenge.duration_days} day challenge ready to start.`,
+      whyItMatters: challenge.why_it_matters || '',
+      points: challenge.points,
+      participants: challenge.participants,
+      thumbnail: challenge.thumbnail,
+      state: challenge.can_start ? 'READY' : 'UPCOMING',
+      progress: 0,
+      daysLeftLabel: challenge.can_start ? 'Ready' : 'Locked',
+      isJoining: joiningId === challenge.id,
+      onPrimaryPress: async () => {
+        if (!challenge.can_start || joiningId === challenge.id) {
+          return;
+        }
+        setJoiningId(challenge.id);
+        try {
+          await apiRequest(`/challenges/${encodeURIComponent(challenge.id)}/start`, {
+            method: 'POST',
+          });
+          await loadChallenges(false);
+        } catch (error) {
+          Alert.alert('Join failed', error instanceof Error ? error.message : 'Failed to join challenge');
+        } finally {
+          setJoiningId('');
+        }
+      },
+      onSecondaryPress: () =>
+        router.push({
+          pathname: '/challenge',
+          params: {
+            tab: 'COMMUNITY',
+            prefillSource: 'challenge_invite',
+            prefillChallengeId: challenge.id,
+            prefillStatus: `Join me in ${challenge.title}. ${challenge.description}`,
+          },
+        } as any),
+    }));
+
+    setCards([...activeCards, ...readyCards]);
+  }, [cachedOverview, joiningId, loadChallenges, router]);
 
   useFocusEffect(
     React.useCallback(() => {
@@ -291,6 +402,13 @@ export default function ChallengesSection({ refreshToken = 0 }: { refreshToken?:
         </TouchableOpacity>
       </View>
 
+      {loadError ? (
+        <View style={styles.errorBanner}>
+          <Ionicons name="alert-circle-outline" size={16} color="#FCA5A5" />
+          <Text style={styles.errorBannerText}>{loadError}</Text>
+        </View>
+      ) : null}
+
       {loading ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.challengesScroll}>
           <ChallengeSkeletonCard />
@@ -306,6 +424,8 @@ export default function ChallengesSection({ refreshToken = 0 }: { refreshToken?:
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.challengesScroll}
+          bounces
+          alwaysBounceHorizontal
           snapToInterval={width - 56}
           decelerationRate="fast"
           snapToAlignment="start"
@@ -350,6 +470,25 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontFamily: 'Inter_700Bold',
   },
+  errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(127,29,29,0.25)',
+    borderWidth: 1,
+    borderColor: 'rgba(248,113,113,0.4)',
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    marginBottom: 12,
+  },
+  errorBannerText: {
+    flex: 1,
+    color: '#FECACA',
+    fontSize: 12,
+    lineHeight: 18,
+    fontFamily: 'Inter_500Medium',
+  },
   challengeLibraryLead: {
     color: '#D5DEF0',
     fontSize: 18,
@@ -357,15 +496,20 @@ const styles = StyleSheet.create({
     fontFamily: 'Inter_700Bold',
     marginBottom: 14,
   },
-  challengesScroll: { paddingRight: 20, marginBottom: 8 },
+  challengesScroll: {
+    paddingVertical: 4,
+    marginBottom: 8,
+  },
   cardWrap: {
     width: width - 56,
-    marginRight: 16,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    marginRight: 4,
   },
   challengeLibraryCard: {
     backgroundColor: '#343B4D',
     borderRadius: 18,
-    padding: 14,
+    padding: 16,
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.05)',
   },
@@ -393,10 +537,19 @@ const styles = StyleSheet.create({
     fontFamily: 'Inter_700Bold',
   },
   challengeLibraryCategory: {
-    marginTop: 0,
+    marginTop: 2,
     color: '#F5A43C',
     fontSize: 9,
     textTransform: 'uppercase',
+    fontFamily: 'Inter_700Bold',
+  },
+  challengeLibraryFieldLabel: {
+    marginTop: 10,
+    marginBottom: 3,
+    color: 'rgba(191,219,254,0.78)',
+    fontSize: 9,
+    textTransform: 'uppercase',
+    letterSpacing: 0.8,
     fontFamily: 'Inter_700Bold',
   },
   challengeLibraryPointsBadge: {
@@ -411,9 +564,28 @@ const styles = StyleSheet.create({
     fontFamily: 'Inter_700Bold',
   },
   challengeLibraryDescription: {
+    marginTop: 0,
     color: '#E5E7EB',
     fontSize: 10,
     lineHeight: 13,
+    fontFamily: 'Inter_400Regular',
+  },
+  challengeExpandBtn: {
+    marginTop: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  challengeExpandBtnText: {
+    color: '#BFDBFE',
+    fontSize: 11,
+    fontFamily: 'Inter_600SemiBold',
+  },
+  challengeWhyText: {
+    marginTop: 8,
+    color: '#CBD5E1',
+    fontSize: 10,
+    lineHeight: 14,
     fontFamily: 'Inter_400Regular',
   },
   challengeLibraryProgressRow: {
@@ -529,9 +701,11 @@ const styles = StyleSheet.create({
   skeletonCard: {
     backgroundColor: '#343B4D',
     borderRadius: 18,
-    padding: 14,
+    padding: 16,
     width: width - 56,
-    marginRight: 16,
+    marginRight: 4,
+    marginHorizontal: 12,
+    marginVertical: 8,
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.05)',
   },
