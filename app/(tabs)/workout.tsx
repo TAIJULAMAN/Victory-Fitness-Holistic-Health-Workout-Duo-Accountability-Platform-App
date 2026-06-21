@@ -18,7 +18,7 @@ import { Colors } from '../../constants/Colors';
 import { fetchCurrentUser } from '../../lib/api';
 import { canAccessFeature } from '../../lib/access';
 import VictoryHeader from '../../components/VictoryHeader';
-import { fetchWorkoutLibrary, WorkoutLibraryCategory, WorkoutLibraryItem } from '../../lib/workouts';
+import { fetchWorkoutLibrary, getCachedWorkoutLibrary, WorkoutLibraryCategory, WorkoutLibraryItem } from '../../lib/workouts';
 import { formatAppError } from '../../lib/error';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import {
@@ -31,6 +31,7 @@ import {
 } from '../../lib/workout-plans';
 import { useModuleAccessGuard } from '../../lib/useModuleAccessGuard';
 import { useLanguage } from '../../lib/i18n';
+import { pushRoute } from '../../lib/navigation';
 
 const { width } = Dimensions.get('window');
 const FALLBACK_WORKOUT_IMAGE = 'https://images.unsplash.com/photo-1517836357463-d25dfeac3438?w=600&q=80';
@@ -53,24 +54,34 @@ export default function WorkoutScreen() {
   const router = useRouter();
   const { t } = useLanguage();
   const hasLoadedLibraryRef = React.useRef(false);
+  const initialLibrary = React.useMemo(
+    () =>
+      getCachedWorkoutLibrary() ?? {
+        featuredWorkout: null,
+        workouts: [],
+        categories: [],
+      },
+    []
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const debouncedSearchQuery = useDebouncedValue(searchQuery, 350);
   const [library, setLibrary] = useState<{
     featuredWorkout: WorkoutLibraryItem | null;
     workouts: WorkoutLibraryItem[];
     categories: WorkoutLibraryCategory[];
-  }>({
-    featuredWorkout: null,
-    workouts: [],
-    categories: [],
-  });
-  const [loading, setLoading] = useState(true);
+  }>(initialLibrary);
+  const [loading, setLoading] = useState(!initialLibrary.featuredWorkout && initialLibrary.workouts.length === 0 && initialLibrary.categories.length === 0);
   const [refreshing, setRefreshing] = useState(false);
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState('');
   const [strengthPlan, setStrengthPlan] = useState<StrengthPlanResponse | null>(null);
   const [videoPlan, setVideoPlan] = useState<VideoPlanResponse | null>(null);
   const [canAccessWorkoutPlans, setCanAccessWorkoutPlans] = useState(true);
+
+  useEffect(() => {
+    hasLoadedLibraryRef.current =
+      Boolean(initialLibrary.featuredWorkout) || initialLibrary.workouts.length > 0 || initialLibrary.categories.length > 0;
+  }, [initialLibrary]);
 
   useEffect(() => {
     let cancelled = false;
@@ -99,11 +110,18 @@ export default function WorkoutScreen() {
     let isMounted = true;
 
     const loadLibrary = async () => {
-      const shouldShowFullScreenLoader = !hasLoadedLibraryRef.current;
+      const cachedLibrary = debouncedSearchQuery ? null : getCachedWorkoutLibrary();
+      if (cachedLibrary && isMounted) {
+        setLibrary(cachedLibrary);
+        hasLoadedLibraryRef.current = true;
+        setLoading(false);
+      }
+
+      const shouldShowFullScreenLoader = !hasLoadedLibraryRef.current && !cachedLibrary;
 
       if (shouldShowFullScreenLoader) {
         setLoading(true);
-      } else {
+      } else if (hasLoadedLibraryRef.current) {
         setSearching(true);
       }
       setError('');
@@ -193,12 +211,14 @@ export default function WorkoutScreen() {
   }
 
   const openWorkout = (workout: WorkoutLibraryItem) => {
-    router.push({
+    pushRoute(router, {
       pathname: '/workout-library/[id]',
       params: {
         id: workout.id,
         title: workout.title,
         vimeoId: workout.vimeoId,
+        videoUrl: workout.videoUrl,
+        videoSource: workout.videoSource,
         tag: workout.tag,
         thumbnail: workout.thumbnail,
       },
@@ -206,7 +226,7 @@ export default function WorkoutScreen() {
   };
 
   const openCategory = (category: WorkoutLibraryCategory) => {
-    router.push({
+    pushRoute(router, {
       pathname: '/workout-library/category/[name]',
       params: {
         name: category.name,
@@ -215,7 +235,7 @@ export default function WorkoutScreen() {
   };
 
   const openAllCategories = () => {
-    router.push('/workout-library/categories');
+    pushRoute(router, '/workout-library/categories');
   };
 
   const handleRemoveStrengthPlan = () => {
