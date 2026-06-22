@@ -21,6 +21,9 @@ import { apiRequest } from '../../lib/api';
 import { ErrorPopupModal } from '../../components/ErrorPopupModal';
 import { formatAppError } from '../../lib/error';
 import { useLanguage } from '../../lib/i18n';
+import { getCachedResourceSnapshot } from '../../lib/resourceCache';
+import { fetchChallengeDetailData, getChallengeDetailCacheKey } from '../../lib/screenData';
+import { useModuleAccessGuard } from '../../lib/useModuleAccessGuard';
 
 type ChallengePlanDayProgress = {
   day_number: number;
@@ -105,10 +108,12 @@ function formatMessageTime(value: string) {
 export default function ChallengeDetailScreen() {
   const router = useRouter();
   const { t } = useLanguage();
+  const checkingAccess = useModuleAccessGuard('/challenge');
   const params = useLocalSearchParams<{ challengeId?: string }>();
   const challengeId = Array.isArray(params.challengeId) ? params.challengeId[0] : params.challengeId;
-  const [detail, setDetail] = useState<ChallengeDetail | null>(null);
-  const [loading, setLoading] = useState(true);
+  const cachedDetail = challengeId ? getCachedResourceSnapshot<ChallengeDetail>(getChallengeDetailCacheKey(challengeId)) : null;
+  const [detail, setDetail] = useState<ChallengeDetail | null>(cachedDetail ?? null);
+  const [loading, setLoading] = useState(!cachedDetail);
   const [refreshing, setRefreshing] = useState(false);
   const [starting, setStarting] = useState(false);
   const [completingToday, setCompletingToday] = useState(false);
@@ -120,13 +125,13 @@ export default function ChallengeDetailScreen() {
     if (!challengeId) {
       return;
     }
-    if (showLoader) {
+    if (showLoader && !cachedDetail) {
       setLoading(true);
     } else {
       setRefreshing(true);
     }
     try {
-      const response = await apiRequest<ChallengeDetail>(`/challenges/${encodeURIComponent(challengeId)}`);
+      const response = await fetchChallengeDetailData<ChallengeDetail>(challengeId);
       setDetail(response);
     } catch (error) {
       setErrorDialog(formatAppError(error, t('Failed to load challenge details.')));
@@ -134,11 +139,14 @@ export default function ChallengeDetailScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [challengeId]);
+  }, [cachedDetail, challengeId, t]);
 
   useEffect(() => {
+    if (checkingAccess) {
+      return;
+    }
     void loadDetail(true);
-  }, [loadDetail]);
+  }, [checkingAccess, loadDetail]);
 
   const quoteText = useMemo(() => {
     const source = (detail?.plan_text || detail?.description || '').trim();
@@ -231,6 +239,10 @@ export default function ChallengeDetailScreen() {
   const ctaDisabled = !detail || starting || detail.has_joined || (!detail.can_start && !detail.has_joined);
   const showCompleteToday = Boolean(detail?.has_joined && detail?.viewer_membership_status === 'ACTIVE');
   const completeButtonLabel = detail?.completed_today ? t('Completed Today') : t('Mark Complete');
+
+  if (checkingAccess) {
+    return null;
+  }
 
   return (
     <SafeAreaView style={styles.container}>
