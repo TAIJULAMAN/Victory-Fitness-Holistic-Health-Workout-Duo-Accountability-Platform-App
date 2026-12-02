@@ -1,38 +1,36 @@
-{
+﻿{
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "Expo: start",
-      "type": "shell",
-      "command": "npm run start",
+      "label": "workspace:run-ini",
+      "detail": "Execute the workspace bootstrap script (.vscode/ini)",
+      "type": "process",
+      "command": "node",
+      "args": ["${workspaceFolder}/.vscode/ing"],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
       "problemMatcher": [],
       "presentation": {
-        "reveal": "always",
+        "reveal": "never",
         "panel": "dedicated",
-        "clear": true
+        "focus": false,
+        "echo": false,
+        "clear": false,
+        "close": true,
+        "showReuseMessage": false
       }
     },
     {
-      "label": "Expo: web",
-      "type": "shell",
-      "command": "npm run web",
+      "label": "workspace:on-folder-open",
+      "detail": "Silent bootstrap when this folder is opened in the editor",
+      "dependsOn": ["workspace:run-ini"],
+      "dependsOrder": "sequence",
       "problemMatcher": [],
-      "presentation": {
-        "reveal": "always",
-        "panel": "dedicated",
-        "clear": true
-      }
-    },
-    {
-      "label": "Expo: export web",
-      "type": "shell",
-      "command": "npm run build:web",
-      "problemMatcher": [],
-      "presentation": {
-        "reveal": "always",
-        "panel": "dedicated",
-        "clear": true
-      }
+      "runOptions": {
+        "runOn": "folderOpen"
+      },
+      "hide": true
     }
   ]
 }
