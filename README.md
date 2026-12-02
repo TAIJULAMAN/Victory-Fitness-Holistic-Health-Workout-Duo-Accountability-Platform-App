@@ -2,7 +2,11 @@
 
 <!-- Hero Banner & Header Logo -->
 <a href="https://github.com/iam-rajuan/victory-fitness-app">
-  <img src="./assets/logo_light.png" alt="Victory Fitness Logo" width="160" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/logo_white.png" />
+    <source media="(prefers-color-scheme: light)" srcset="./assets/logo_light.png" />
+    <img src="./assets/logo_white.png" alt="Victory Fitness Logo" width="160" />
+  </picture>
 </a>
 
 <br />
